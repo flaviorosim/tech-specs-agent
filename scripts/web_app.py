@@ -72,6 +72,15 @@ def show_diagnostics(state: dict) -> None:
     plan = original.get("plan") or {}
     st.write(f"**Answer strategy:** {state.get('final_answer_strategy', 'not provided')}")
     st.write(f"**Revision attempts:** {state.get('repairs', 0)}")
+    rerank = state.get("reranking") or {}
+    st.write(f"**Cross-encoder reranking:** {'enabled' if rerank.get('enabled') else 'off'}")
+    if rerank.get("enabled"):
+        st.caption(f"Reranked passages: {rerank.get('reranked', 0)} / {rerank.get('pool', 0)}")
+    presented = state.get("citation_presentation") or {}
+    if presented.get("applied"):
+        st.caption("Citation display pruning: " + str(len(presented['removed_chunk_ids'])) +
+                   " redundant source(s) omitted based on local judge's literal quotes. "
+                   "Raw citations remain in the downloadable JSON; no independent factual guarantee.")
     st.write(f"**Document scope:** {plan.get('document') or 'automatic / original corpus'}")
     if plan.get("facets"):
         st.write("**Retrieval queries:**")
@@ -114,7 +123,8 @@ def show_response(message: dict) -> None:
     else:
         st.error(label)
     if visible:
-        draft = (state.get("working_result") or {}).get("draft", "")
+        presentation = state.get("citation_presentation") or {}
+        draft = presentation.get("answer") or (state.get("working_result") or {}).get("draft", "")
         if draft:
             st.markdown(draft)
         else:
@@ -203,6 +213,8 @@ with st.sidebar:
         num_predict = st.slider("Maximum generation tokens", 400, 2000, 1200, step=200)
         repairs = st.checkbox("Allow one revision attempt", value=True)
         table_first = st.checkbox("Direct table-cell extraction (original docs only)", value=True)
+        rerank = st.checkbox("Cross-encoder reranking (experimental, slower)", value=False,
+                             help="Local ONNX reranker; first use downloads a model (~80 MB). No reindexing.")
     st.divider()
     if st.button("🗑️ Clear chat", use_container_width=True):
         st.session_state.messages = []
@@ -250,8 +262,8 @@ if question and question.strip():
                     model=model.strip() or "qwen3:4b", top_k=top_k,
                     candidates_per_facet=candidates, num_ctx=num_ctx,
                     num_predict=num_predict, max_repairs=1 if repairs else 0,
-                    table_first=table_first)
-            item = {"question": question, "result": state, "method": method,
+                    table_first=table_first, rerank=rerank)
+            item = {"question": question, "result": state, "method": method + (" + rerank" if rerank else ""),
                     "model": model.strip() or "qwen3:4b", "index": st.session_state.next_index}
             st.session_state.messages.append(item)
             st.session_state.next_index += 1
