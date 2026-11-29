@@ -1,0 +1,8 @@
+{"document":"user-esp32-c3-datasheet-en-fede706c39","question":"What is the maximum supported external flash size for ESP32-C3?","relevant_chunk_ids":[]}
+{"document":"user-esp32-c3-datasheet-en-fede706c39","question":"Which interfaces are available for debugging the ESP32-C3?","relevant_chunk_ids":[]}
+{"document":"user-esp32-c3-datasheet-en-fede706c39","question":"What is the purpose of the interrupt matrix in the ESP32-C3?","relevant_chunk_ids":[]}
+{"document":"user-esp32-c3-datasheet-en-fede706c39","question":"How does the ESP32-C3 support deep-sleep data retention?","relevant_chunk_ids":[]}
+{"document":"user-rp-008371-ds-2-rp2040-datasheet-a4c31537d6","question":"How many PIO state machines are available per PIO block?","relevant_chunk_ids":[]}
+{"document":"user-rp-008371-ds-2-rp2040-datasheet-a4c31537d6","question":"What are the available DMA transfer sizes in the RP2040?","relevant_chunk_ids":[]}
+{"document":"user-rp-008371-ds-2-rp2040-datasheet-a4c31537d6","question":"What occurs when the ADC FIFO overflows during continuous sampling?","relevant_chunk_ids":[]}
+{"document":"user-rp-008371-ds-2-rp2040-datasheet-a4c31537d6","question":"Which clock sources can drive the RP2040 watchdog timer?","relevant_chunk_ids":[]}

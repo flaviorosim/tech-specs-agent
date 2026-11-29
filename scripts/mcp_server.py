@@ -26,9 +26,9 @@ def build_server(service: TechSpecsMCPService) -> MCPServer:
         return service.list_datasheets()
 
     @server.tool()
-    def search_datasheet(question: str, document: str, method: str = "bm25", top_k: int = 5) -> dict:
+    def search_datasheet(question: str, document: str, method: str = "bm25", top_k: int = 5, rerank: bool = False) -> dict:
         """Search one indexed datasheet; return ranked technical excerpts, page and chunk IDs. No LLM involved."""
-        return service.search_datasheet(question, document, method=method, top_k=top_k)
+        return service.search_datasheet(question, document, method=method, top_k=top_k, rerank=rerank)
 
     @server.tool()
     def get_chunk(document: str, chunk_id: str) -> dict:
@@ -36,9 +36,9 @@ def build_server(service: TechSpecsMCPService) -> MCPServer:
         return service.get_chunk(document, chunk_id)
 
     @server.tool()
-    def ask_datasheet(question: str, document: str, method: str = "bm25") -> dict:
+    def ask_datasheet(question: str, document: str, method: str = "bm25", rerank: bool = False) -> dict:
         """Ask the locally hosted LangGraph/Ollama RAG agent; respect verification and answer-withholding states."""
-        return service.ask_datasheet(question, document, method=method)
+        return service.ask_datasheet(question, document, method=method, rerank=rerank)
 
     return server
 

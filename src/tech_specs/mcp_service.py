@@ -59,15 +59,19 @@ class TechSpecsMCPService:
             raise ValueError("Method must be one of: bm25, vector, hybrid")
         return method
 
-    def search_datasheet(self, question: str, document: str, *, method: str = "bm25", top_k: int = 5) -> dict:
+    def search_datasheet(self, question: str, document: str, *, method: str = "bm25", top_k: int = 5, rerank: bool = False) -> dict:
         """Return original ranked snippets without asking an LLM to answer."""
         q = self._checked_question(question)
         doc = self._checked_document(document)
         method = self._checked_method(method)
         if type(top_k) is not int or not 1 <= top_k <= 10:
             raise ValueError("top_k must be an integer between 1 and 10")
+        if type(rerank) is not bool:
+            raise ValueError("rerank must be a boolean")
         imported = doc not in BUILTIN_DOCUMENTS
-        retriever = self.resources._retriever(method, doc if imported else None)
+        # Keep the original fake/test service API compatible for the default.
+        retriever = (self.resources._retriever(method, doc if imported else None, rerank=True)
+                     if rerank else self.resources._retriever(method, doc if imported else None))
         hits = retriever.search(q, top_k=top_k, document=None if imported else doc)
         items = []
         for hit in hits:
@@ -76,7 +80,7 @@ class TechSpecsMCPService:
                           "document": chunk["document"], "pdf_page": chunk.get("page"),
                           "section": chunk.get("section"), "content_type": chunk.get("content_type"),
                           "excerpt": str(chunk.get("content", ""))[:1200]})
-        return {"question": q, "document": doc, "method": method, "results": items,
+        return {"question": q, "document": doc, "method": method, "rerank": rerank, "results": items,
                 "note": "Retrieved snippets are candidates, not verified technical answers."}
 
     def get_chunk(self, document: str, chunk_id: str) -> dict:
@@ -98,21 +102,24 @@ class TechSpecsMCPService:
                         "truncated": len(chunk["content"]) > 12000}
         raise ValueError("No chunk with this ID in the selected datasheet")
 
-    def ask_datasheet(self, question: str, document: str, *, method: str = "bm25") -> dict:
+    def ask_datasheet(self, question: str, document: str, *, method: str = "bm25", rerank: bool = False) -> dict:
         """Use the existing local LangGraph+Ollama answerer with original safeguards."""
         q = self._checked_question(question)
         doc = self._checked_document(document)
         method = self._checked_method(method)
         from tech_specs.web_runtime import source_evidence, status_details
-        run = self.resources.ask(q, document=doc, method=method)
+        if type(rerank) is not bool:
+            raise ValueError("rerank must be a boolean")
+        run = self.resources.ask(q, document=doc, method=method, rerank=rerank)
         label, qualifier, visible = status_details(run.get("status", ""))
         work = run.get("working_result") or run.get("original_result") or {}
-        citations = (work.get("citation_check") or {}).get("cited_chunk_ids") or []
+        presentation = run.get("citation_presentation") or {}
+        citations = presentation.get("cited_chunk_ids") or (work.get("citation_check") or {}).get("cited_chunk_ids") or []
         evidence = [item for item in source_evidence(run, max_chars=850) if item["cited"]]
         return {"question": q, "document": doc, "method": method,
-                "status": run.get("status", "unknown"), "status_label": label,
+                "status": run.get("status", "unknown"), "status_label": label, "rerank": rerank,
                 "qualifier": qualifier, "answer_visible": visible,
-                "answer": (work.get("draft") or "") if visible else None,
+                "answer": (presentation.get("answer") or work.get("draft") or "") if visible else None,
                 "cited_chunk_ids": citations, "cited_evidence": evidence,
                 "diagnostic": None if visible else str(run.get("report") or "Answer withheld")[:700],
                 "note": "Citations and local checks are not independent guarantees of technical accuracy."}
