@@ -72,6 +72,14 @@ def show_diagnostics(state: dict) -> None:
     plan = original.get("plan") or {}
     st.write(f"**Answer strategy:** {state.get('final_answer_strategy', 'not provided')}")
     st.write(f"**Revision attempts:** {state.get('repairs', 0)}")
+    telemetry = state.get("observability") or {}
+    if telemetry:
+        st.write(f"**Workflow duration:** {telemetry.get('total_ms', 0)/1000:.2f} s")
+        st.write(f"**Logical LLM operations:** {telemetry.get('counts', {}).get('model_operations', 0)}")
+        st.caption("LLM count is at adapter level; internal HTTP retries are not individually counted.")
+        with st.expander("Performance trace (milliseconds)"):
+            st.json(telemetry.get("stages_ms") or {})
+            st.json(telemetry.get("resources") or {})
     rerank = state.get("reranking") or {}
     st.write(f"**Cross-encoder reranking:** {'enabled' if rerank.get('enabled') else 'off'}")
     if rerank.get("enabled"):
@@ -215,6 +223,8 @@ with st.sidebar:
         table_first = st.checkbox("Direct table-cell extraction (original docs only)", value=True)
         rerank = st.checkbox("Cross-encoder reranking (experimental, slower)", value=False,
                              help="Local ONNX reranker; first use downloads a model (~80 MB). No reindexing.")
+        observe = st.checkbox("Record local performance trace (experimental)", value=False,
+                              help="Saves stage durations and resource estimates to data/telemetry/runs.jsonl. No question or answer content.")
     st.divider()
     if st.button("🗑️ Clear chat", use_container_width=True):
         st.session_state.messages = []
@@ -262,7 +272,7 @@ if question and question.strip():
                     model=model.strip() or "qwen3:4b", top_k=top_k,
                     candidates_per_facet=candidates, num_ctx=num_ctx,
                     num_predict=num_predict, max_repairs=1 if repairs else 0,
-                    table_first=table_first, rerank=rerank)
+                    table_first=table_first, rerank=rerank, observe=observe)
             item = {"question": question, "result": state, "method": method + (" + rerank" if rerank else ""),
                     "model": model.strip() or "qwen3:4b", "index": st.session_state.next_index}
             st.session_state.messages.append(item)

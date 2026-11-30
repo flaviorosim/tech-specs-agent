@@ -10,6 +10,7 @@ __pycache__/
 # Generated data
 data/raw/
 data/processed/
+data/telemetry/
 data/user_docs/
 qdrant_local/
 

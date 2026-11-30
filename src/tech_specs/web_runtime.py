@@ -7,7 +7,9 @@ The service never accesses benchmark questions, anchors, or answer keys.
 from __future__ import annotations
 
 import json
+import os
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -186,14 +188,15 @@ class AgentResources:
             from tech_specs.reranking import FastEmbedReranker, RerankingRetriever
             if self._cross_encoder is None:
                 self._cross_encoder = FastEmbedReranker()
-            self._rerank_retrievers[key] = RerankingRetriever(base, self._cross_encoder)
+            from tech_specs.observability import ObservedScorer
+            self._rerank_retrievers[key] = RerankingRetriever(base, ObservedScorer(self._cross_encoder))
         return self._rerank_retrievers[key]
 
     def ask(self, question: str, *, method: str = "bm25", document: str | None = None,
             model: str = "qwen3:4b", top_k: int = 6, candidates_per_facet: int = 10,
             num_ctx: int = 4096, num_predict: int = 1200,
             max_repairs: int = 1, table_first: bool = True,
-            rerank: bool = False) -> dict:
+            rerank: bool = False, observe: bool | None = None) -> dict:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Please enter a nonempty question.")
         custom = document is not None and document not in {"attiny85", "stm32l432kc"}
@@ -205,9 +208,17 @@ class AgentResources:
         if max_repairs not in (0, 1):
             raise ValueError("This version supports zero or one revision attempt.")
 
+        if observe is None:
+            observe = os.environ.get("TECH_SPECS_OBSERVABILITY", "").lower() in {"1", "true", "yes"}
+        from tech_specs.observability import (RunTrace, summarize, ObservedRetriever,
+            ObservedGenerator, ObservedJudge, ObservedCoverage, ObservedRepair)
+        trace_context = (RunTrace(self.root / "data" / "telemetry" / "runs.jsonl",
+                                   document=document, method=method, model=model, rerank=rerank)
+                         if observe else nullcontext())
+
         key = (document if custom else None, method, model, top_k,
                candidates_per_facet, num_ctx, num_predict, max_repairs, table_first, rerank)
-        with self._lock:
+        with trace_context as telemetry, self._lock:
             if key not in self._graphs:
                 from tech_specs.answer_graph import build_answer_graph
                 from tech_specs.faithfulness import OllamaEvidenceJudge
@@ -223,16 +234,16 @@ class AgentResources:
                 if custom:
                     from tech_specs.generic_answer_graph import build_generic_answer_graph
                     base = build_generic_answer_graph(
-                        retriever, generator, document, top_k=top_k,
+                        ObservedRetriever(retriever), ObservedGenerator(generator), document, top_k=top_k,
                         candidates_per_facet=candidates_per_facet)
                 else:
-                    base = build_answer_graph(retriever, generator, top_k=top_k,
+                    base = build_answer_graph(ObservedRetriever(retriever), ObservedGenerator(generator), top_k=top_k,
                                              candidates_per_facet=candidates_per_facet)
                 graph = build_verified_answer_graph(
                     base,
-                    judge=OllamaEvidenceJudge(model=model, num_ctx=num_ctx),
-                    coverage_judge=OllamaCoverageJudge(model=model, num_ctx=num_ctx),
-                    repairer=OllamaRepair(model=model, num_ctx=num_ctx, num_predict=num_predict),
+                    judge=ObservedJudge(OllamaEvidenceJudge(model=model, num_ctx=num_ctx)),
+                    coverage_judge=ObservedCoverage(OllamaCoverageJudge(model=model, num_ctx=num_ctx)),
+                    repairer=ObservedRepair(OllamaRepair(model=model, num_ctx=num_ctx, num_predict=num_predict)),
                     max_repairs=max_repairs,
                     source_cell_route=table_first and not custom,
                 )
@@ -268,6 +279,11 @@ class AgentResources:
                     "kind": extraction.kind,
                     "cells": list(extraction.cells),
                 }
+            if telemetry is not None:
+                record = telemetry.finish(status=result.get("status", "unknown"),
+                                          repairs=result.get("repairs", 0),
+                                          answer_visible=result.get("status") in VISIBLE_STATUSES)
+                result["observability"] = summarize(record)
             return result
 
     def close(self):
