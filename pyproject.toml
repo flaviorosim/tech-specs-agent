@@ -21,6 +21,10 @@ dev = [
     "ruff>=0.11,<1",
 ]
 
+web = [
+    "streamlit>=1.40,<2",
+]
+
 retrieval = [
     "rank-bm25>=0.2.2,<1",
 ]
