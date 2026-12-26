@@ -2,6 +2,8 @@
 
 **A local, evidence-grounded RAG assistant for microcontroller datasheets.**
 
+[![CI](https://github.com/flaviorosim/tech-specs-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/flaviorosim/tech-specs-agent/actions/workflows/ci.yml)
+
 Tech-Specs Agent lets you ask technical questions about hardware documentation and inspect the PDF passages used to answer them. It combines keyword and semantic retrieval, a LangGraph workflow, a local language model, and explicit evidence checks. A Streamlit interface supports the original benchmark documents and user-imported datasheets. A read-only MCP server also exposes the document tools to compatible external clients.
 
 The application runs locally with **Ollama**.
