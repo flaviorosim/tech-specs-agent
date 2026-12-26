@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tech_specs.ollama_config import OLLAMA_BASE_URL
 from tech_specs.review_models import OllamaCoverageJudge, OllamaRepair, validate_coverage_result
 from tech_specs.local_answer import ModelAbstained
 
@@ -155,7 +156,7 @@ def test_coverage_ollama_payload_mocked():
             body = {"verdict": "incomplete", "missing_aspects": ["Stop 2"], "reason": "Missing mode"}
             return json.dumps({"message": {"content": json.dumps(body)}}).encode()
     def fake_open(req, timeout):
-        assert req.full_url == "http://127.0.0.1:11434/api/chat"
+        assert req.full_url == f"{OLLAMA_BASE_URL}/api/chat"
         payload = json.loads(req.data)
         assert payload["stream"] is False and payload["think"] is False
         assert payload["format"]["properties"]["verdict"]["enum"] == ["complete", "incomplete", "uncertain"]

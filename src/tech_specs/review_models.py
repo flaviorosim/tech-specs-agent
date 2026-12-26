@@ -10,9 +10,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from tech_specs.local_answer import (
-    OLLAMA_CHAT_URL, ModelAbstained, make_answer_schema,
+    ModelAbstained, make_answer_schema,
     make_grounding_prompt, render_structured_answer,
 )
+from tech_specs.ollama_config import OLLAMA_CHAT_URL
 
 
 def _call_ollama_json(model: str, system: str, prompt: str, schema: dict,
