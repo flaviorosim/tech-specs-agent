@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tech_specs.ollama_config import OLLAMA_BASE_URL
 from tech_specs.faithfulness import (
     Claim, OllamaEvidenceJudge, audit_report, evaluate_judge_result,
     get_claims, quote_matches,
@@ -114,7 +115,7 @@ def test_mocked_ollama_request_and_end_to_end_audit():
             ]}
             return json.dumps({"message": {"content": json.dumps(raw)}, "done_reason": "stop"}).encode()
     def fake_open(req, timeout):
-        assert req.full_url == "http://127.0.0.1:11434/api/chat"
+        assert req.full_url == f"{OLLAMA_BASE_URL}/api/chat"
         payload = json.loads(req.data)
         assert payload["stream"] is False and payload["think"] is False
         assert payload["model"] == "qwen3:4b"

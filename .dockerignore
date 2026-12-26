@@ -1,0 +1,28 @@
+# Only application code, dependency metadata and the public corpus manifest.
+**
+!pyproject.toml
+!requirements-docker.lock
+# Keep inclusion rules literal so the Windows context walker can skip other trees.
+# The Dockerfile copies only the Python modules from this directory.
+!src/tech_specs/
+!scripts/web_app.py
+!scripts/download_docs.py
+!scripts/build_corpus.py
+!scripts/index_vectors.py
+!scripts/index_custom_vectors.py
+!scripts/summarize_telemetry.py
+!data/manifest.json
+
+# Skip local state at the directory boundary, including restricted pytest runs.
+.pytest_cache/
+.ruff_cache/
+.venv/
+.git/
+**/__pycache__/
+**/.env*
+**/*.pem
+**/*.key
+**/*.pdf
+**/*.onnx
+**/*.safetensors
+**/*.gguf

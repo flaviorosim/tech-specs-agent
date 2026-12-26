@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tech_specs.ollama_config import OLLAMA_BASE_URL
 from tech_specs.local_answer import (
     LocalOllama, ModelAbstained, citation_sources, make_grounding_prompt,
     make_answer_schema, render_structured_answer, validate_citations,
@@ -79,7 +80,7 @@ def test_ollama_payload_is_local_and_nonstreaming():
             return json.dumps({"message": {"content": content}, "done_reason": "stop"}).encode()
 
     def fake_open(req, timeout):
-        assert req.full_url == "http://127.0.0.1:11434/api/chat"
+        assert req.full_url == f"{OLLAMA_BASE_URL}/api/chat"
         payload = json.loads(req.data)
         assert payload["model"] == "qwen3:4b"
         assert payload["stream"] is False

@@ -1,224 +1,285 @@
 # Tech-Specs Agent
 
-**A local, evidence-grounded RAG assistant for microcontroller datasheets.**
+[![CI](https://github.com/flaviorosim/tech-specs-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/flaviorosim/tech-specs-agent/actions/workflows/ci.yml)
 
-Tech-Specs Agent lets you ask technical questions about hardware documentation and inspect the PDF passages used to answer them. It combines keyword and semantic retrieval, a LangGraph workflow, a local language model, and explicit evidence checks. A Streamlit interface supports the original benchmark documents and user-imported datasheets. A read-only MCP server also exposes the document tools to compatible external clients.
+A microcontroller datasheet can mention a timer on dozens of pages and give its counter width in a single table cell. An engineer needs to know which device, row and column support the answer.
 
-The application runs locally with **Ollama**.
+**TechSpec is a local retrieval-augmented generation (RAG) assistant for microcontroller datasheets.** Hybrid search combines BM25 keyword matches with dense vector retrieval. A LangGraph workflow then generates an answer or reads selected values directly from a table. Each citation points back to a retrieved passage and PDF page.
 
-## Features
+- **1,751 indexed passages** from the original STM32L432KC and ATtiny25/45/85 datasheets.
+- **226 deterministic tests** passed on both Python 3.11 and 3.12 in [GitHub Actions](https://github.com/flaviorosim/tech-specs-agent/actions/runs/51888234969).
+- **Docker Compose** runs Streamlit and Ollama on CPU by default, with optional NVIDIA GPU acceleration.
+- **Model Context Protocol (MCP)** gives external clients read-only access to search, passage lookup and question answering through a native Python server.
 
-- **Multiple retrieval strategies:** BM25, dense vector search (FastEmbed + Qdrant Local), and hybrid retrieval using Reciprocal Rank Fusion (RRF). Imported PDFs also support evidence-focused retrieval; an optional cross-encoder reranker is available for comparison and is **off by default**.
-- **Agent workflow:** document selection, query planning, evidence retrieval, answer generation, citation validation, and bounded review/repair using LangGraph.
-- **Traceable answers:** chunk IDs, PDF page numbers, retrieved passages, and downloadable JSON diagnostics. Unsupported answers may be withheld; uncertain coverage is labeled rather than silently accepted. Where supported by local quote checks, redundant citations can be removed from the displayed answer while retaining the original audit trail.
-- **Source-table verification:** for recognized tables in the original ATtiny/STM32 corpus, selected answers can be reconstructed from extracted cells and checked without LLM rewriting.
-- **Additional datasheets:** import text-based PDF files through the web UI. New documents are isolated from the original benchmark; BM25 is available after import, with vector/hybrid search after indexing.
-- **MCP integration:** a local, read-only server provides datasheet discovery, search, chunk lookup, and RAG question answering to external MCP clients.
-- **Optional performance tracing:** locally record stage latency, logical LLM operations, outcomes, and approximate process resource usage for debugging and evaluation.
-- **Local-first:** PDFs, indexes, model inference, and telemetry stay on the user's computer.
+For example, when asked about the STM32L432KC random number generator, TechSpec reported **32-bit numbers** and cited `stm32l432kc_p038_c002`. You can verify the width in [section 3.20, page 38](https://www.st.com/resource/en/datasheet/stm32l432kc.pdf#page=38). The workflow flagged uncertainty about coverage. It can withhold an answer when the evidence checks fail.
+
+<!-- Future demo: show a real Streamlit query, the cited passage and the corresponding PDF page. -->
+
+[Architecture](#architecture) · [Docker Compose](#docker-compose) · [Native setup](#native-setup) · [MCP](#mcp-integration) · [Tests and CI](#automated-tests-and-ci) · [Evaluation](#evaluation)
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    PDF[Manufacturer PDF / uploaded datasheet] --> ING[Text and table extraction]
-    ING --> CH[Page-aware chunks]
-    CH --> B[BM25]
-    CH --> V[FastEmbed + Qdrant Local]
-    Q[Question] --> P[LangGraph: document scope and query plan]
-    P --> R[BM25 / Vector / Hybrid RRF]
-    B --> R
-    V --> R
-    R --> X{Optional reranking?}
-    X -->|Yes| CE[Local cross-encoder]
-    X -->|No| E[Retrieved evidence]
-    CE --> E
-    E --> T{Recognized source table?}
-    T -->|Yes, original corpus| C[Cell-based answer and validation]
-    T -->|Otherwise| L[Ollama: grounded answer]
-    L --> J[Citation and evidence checks]
-    J --> D[Bounded review / revision]
-    D --> O[Answer / review warning / abstention]
-    C --> O
-    O --> UI[Streamlit: answer, sources, diagnostics]
-    R --> MCP[Read-only MCP tools]
-    O --> MCP
-    O -.-> TEL[Optional local performance trace]
+    PDF["Manufacturer or uploaded PDF"] --> Parse["PyMuPDF · text and tables"]
+    Parse --> Chunks["Passages with page and chunk IDs"]
+    Chunks --> Lex["BM25 in memory"]
+    Chunks --> Vec["FastEmbed + Qdrant Local"]
+    Web["Streamlit"] --> Plan["LangGraph · scope and plan"]
+    MCP["MCP over stdio"] -->|Ask| Plan
+    MCP -->|Search| Search
+    Plan --> Search["BM25, vector or hybrid retrieval"]
+    Lex --> Search
+    Vec --> Search
+    Search --> Evidence["Ranked evidence · optional reranking"]
+    Evidence -->|Search only| Hits["Ranked passages and page IDs"]
+    Evidence -->|Question| Route{"Supported table and direct extraction enabled?"}
+    Route -->|Yes| Cells["Read and check source cells"]
+    Route -->|No| LLM["Ollama · Qwen3 4B"]
+    LLM --> Checks["Check citations, claims and coverage"]
+    Checks -->|At most one repair| LLM
+    Checks --> Result["Display, flag for review or withhold"]
+    Cells --> Result
+    Result --> Output["Answer status, sources and diagnostics"]
+    Output -.-> Trace["Optional local trace"]
 ```
 
-**Main stack:** Python, PyMuPDF, rank-bm25, FastEmbed, Qdrant Local, LangGraph, Ollama (Qwen3 4B by default), Streamlit, and pytest. Optional integrations use the Python MCP SDK, OpenTelemetry, and psutil.
+- **Hybrid retrieval** combines BM25 and vector rankings with Reciprocal Rank Fusion (RRF). BM25 preserves identifiers such as `TIM2` and `0x3F`. FastEmbed uses `BAAI/bge-small-en-v1.5` to encode passages and queries into 384-dimensional vectors.
+- **Evidence checks** validate citation IDs, look for quoted text in the cited chunks and ask a local model to assess support and coverage. When quote checks justify it, the interface removes redundant citations while retaining the original audit trail. Selected ATtiny and STM32 tables support direct cell extraction without model rewriting.
+- **Deployment** uses two Compose services. `app` runs Streamlit, LangGraph and both retrievers. `ollama` serves the language model on the Compose network. Qdrant runs inside the application process. The optional [MCP server](scripts/mcp_server.py) runs separately in a native Python environment.
 
 ## Getting started
 
-### Requirements
+Run commands from the repository root. Choose [Docker Compose](#docker-compose) for the packaged app or [native setup](#native-setup) for development, evaluation scripts and MCP. The two setups use separate storage.
 
-- Python **3.12** recommended
-- Git and an internet connection for the initial installation, model download, and official PDFs
-- [Ollama](https://ollama.com/download) installed and running locally
-- Enough RAM/disk space to run a quantized local model and store the vector indexes; GPU acceleration is optional
+The first setup needs internet access for dependencies, models and any missing PDFs. The default local setup requires no hosted LLM API key. Allow space for the images, model weights and indexes. The Qwen3 4B model used in validation occupied about 2.5 GB.
 
-The commands below use **Windows PowerShell** and assume you are in the repository root.
+The original corpus uses the [STM32L432KC datasheet from ST](https://www.st.com/resource/en/datasheet/stm32l432kc.pdf) and the [ATtiny25/45/85 datasheet from Microchip](https://ww1.microchip.com/downloads/en/DeviceDoc/atmel-2586-avr-8-bit-microcontroller-attiny25-attiny45-attiny85_datasheet.pdf). To work only with [your own PDFs](#import-a-datasheet), skip the original corpus preparation steps.
 
-### 1. Install dependencies
+### Docker Compose
+
+Use Docker Desktop with Linux containers on Windows, or Docker Engine with Compose v2 on Linux. Start Docker and choose **one** launch command. The commands work in PowerShell and Bash.
+
+**CPU (default)**
+
+```sh
+docker compose up --build -d --wait
+```
+
+**NVIDIA GPU (optional)**
+
+Use Docker Desktop with WSL 2 and a compatible NVIDIA driver on Windows, or configure the NVIDIA Container Toolkit on Linux. The [GPU override](compose.gpu.yaml) requests one GPU for Ollama. Embeddings still run on CPU.
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml up --build -d --wait
+```
+
+**First run.** Both services can become healthy with an empty model list. Check the installed models and run the pull command if `qwen3:4b` is missing. The following `exec` commands work with either launch option.
+
+```sh
+docker compose ps
+docker compose exec ollama ollama list
+docker compose exec ollama ollama pull qwen3:4b
+```
+
+Prepare the original documents before the first query. Skip the final command for BM25 alone. Vector and hybrid search require it. The first indexing run downloads the embedding model.
+
+```sh
+docker compose exec app python scripts/download_docs.py
+docker compose exec app python scripts/build_corpus.py
+docker compose exec app python scripts/index_vectors.py
+```
+
+Open [Streamlit on localhost](http://127.0.0.1:8501). Only Streamlit publishes a host port, bound to loopback. The app contacts Ollama at `http://ollama:11434`. To inspect CPU/GPU allocation while a model is loaded, run `docker compose exec ollama ollama ps`.
+
+| Named volume | Container path | Contents |
+|---|---|---|
+| `techspec_data` | `/app/data` | Original manifest, PDFs, chunks, Qdrant indexes, imports and optional traces |
+| `embedding_cache` | `/cache` | FastEmbed and Hugging Face caches, including the optional reranker |
+| `ollama_models` | `/root/.ollama` | Ollama model files and metadata |
+
+**Later runs.** Use the same launch command. The volumes survive `docker compose down`. Adding `-v` removes them, including imported PDFs. Skip preparation when the corpus and indexes are current.
+
+### Native setup
+
+Use Python 3.12 (recommended) and [Ollama](https://ollama.com/download). CI also tests Python 3.11. Create and activate a virtual environment.
+
+**Windows PowerShell**
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
+```
+
+**Linux Bash**
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+```
+
+**Both platforms**
+
+```sh
 python -m pip install --upgrade pip
-python -m pip install -e ".[dev,retrieval,vectors,agent]"
-python -m pip install streamlit
+python -m pip install -e ".[web,retrieval,vectors,agent]"
 ```
 
-For the optional MCP server and performance tracing:
+Start the Ollama application or run `ollama serve` in another terminal if the server is stopped. The default URL is `http://127.0.0.1:11434`. To use a different trusted endpoint, set `TECH_SPECS_OLLAMA_URL` before starting the application. The selected server receives prompts and retrieved evidence.
 
-```powershell
-python -m pip install "mcp>=2,<3" psutil opentelemetry-api opentelemetry-sdk
-```
-
-The optional dependency groups above are the groups used during development. If you change `pyproject.toml`, update this command accordingly.
-
-### 2. Start the local model
-
-```powershell
-ollama pull qwen3:4b
+```sh
 ollama list
-```
-
-Keep the Ollama application running. The app uses its local server (normally `127.0.0.1:11434`); it does not require an OpenAI or Anthropic API key.
-
-### 3. Prepare the original datasheets
-
-The original evaluation corpus covers:
-
-- [STM32L432KC — STMicroelectronics](https://www.st.com/resource/en/datasheet/stm32l432kc.pdf)
-- [ATtiny25/45/85 — Microchip](https://ww1.microchip.com/downloads/en/DeviceDoc/atmel-2586-avr-8-bit-microcontroller-attiny25-attiny45-attiny85_datasheet.pdf)
-
-Download the PDFs and build the search corpus:
-
-```powershell
+ollama pull qwen3:4b
 python scripts/download_docs.py
 python scripts/build_corpus.py
 python scripts/index_vectors.py
-```
-
-The last command creates the original Qdrant Local index. **BM25 only needs the corpus**, so you may skip vector indexing if you intend to use BM25 exclusively. The initial embedding download can take some time. Close any other process using the same Qdrant Local directory before rebuilding its index.
-
-If the corpus and vector index already exist on your computer, you can skip this step.
-
-### 4. Launch the web application
-
-```powershell
 python -m streamlit run scripts/web_app.py --server.address 127.0.0.1
 ```
 
-Open **http://127.0.0.1:8501** (or the port shown by Streamlit).
+Skip the model pull if it is already installed. As with Docker, indexing is optional for BM25. Open [http://127.0.0.1:8501](http://127.0.0.1:8501).
+
+### Index maintenance
+
+The download script reuses valid PDFs. Check its output for errors and confirm that both source files exist before building the corpus. BM25 builds in memory from `data/processed/chunks.jsonl`. The vector index persists alongside a manifest that records the model, vector dimensions, corpus hash and point count.
+
+Only one process should open a given Qdrant Local directory at a time. Stop Streamlit and any MCP or evaluation process using that index before rebuilding it. The `--rebuild` option replaces the existing collection. Use it only when you intend to recreate the index.
+
+For a native rebuild, run `python scripts/index_vectors.py --rebuild`. In Docker, use a temporary container with the same volumes.
+
+```sh
+docker compose stop app
+docker compose run --rm --no-deps app python scripts/index_vectors.py --rebuild
+docker compose start app
+```
 
 ## Using the application
 
-1. Select **Auto-detect** for the two original documents, or explicitly select a datasheet in the sidebar.
-2. Choose **BM25**, **Vector**, or **Hybrid (RRF)**. Vector and Hybrid require a built index.
-3. Ask a question in English and review the response alongside **Sources and PDF pages**.
-4. Open **Agent diagnostics** to inspect the query plan, checks, and any revision attempts. Download the JSON report when investigating a result.
+Select **Auto-detect** for the original corpus or choose one datasheet. Select **BM25**, **Vector** or **Hybrid (RRF)** and ask a question in English.
 
-Example questions:
+- What is the TIM2 counter resolution on STM32L432KC?
+- How does programming the WDTON fuse affect the watchdog on ATtiny25/45/85?
+- Can STM32L432xx timers trigger ADC/DAC conversions in Stop 2?
 
-```text
-What is TIM2 counter resolution on STM32L432KC?
-How does programming the WDTON fuse affect the watchdog on ATtiny25/45/85?
-Can STM32L432xx timers trigger ADC/DAC conversions in Stop 2?
-```
+Inspect **Sources and PDF pages** to check the evidence. **Agent diagnostics** shows the plan, checks and revisions. **Download JSON report** exports the run for inspection. Treat reports as potentially sensitive because they can contain source text.
 
-Under **Advanced settings**, you can enable **Cross-encoder reranking (experimental, slower)** or **Record local performance trace**. Both are optional; reranking is disabled by default.
+| Status | What the user sees |
+|---|---|
+| `source_table_checked` | An answer checked against extracted cells from a recognized table |
+| `local_checks_passed` | An answer that passed the local citation and model checks |
+| `coverage_review_recommended` | A visible answer with a warning about potentially missing information |
+| `review_required` or failed checks | A withheld answer and diagnostic information |
 
-### Import a new datasheet
+### Import a datasheet
 
-In the sidebar, choose **Add a PDF datasheet → Import PDF**, then select the imported document. BM25 can query it immediately. To enable semantic or hybrid search, click **Build vector index** for that document.
+Choose **Add a PDF datasheet → Import PDF**, then select the new document. The importer accepts text-based PDFs up to 30 MiB and 800 pages. BM25 is available immediately. Choose **Build vector index** for vector and hybrid search.
 
-The PDF, extracted chunks, and optional Qdrant index are stored independently under `data/user_docs/<document_id>/`. These files are local and excluded from Git.
+Each import has its own PDF, chunks and optional index under `data/user_docs/<document_id>/`. Imported documents use a single-document plan with evidence-focused search for selected question types. The specialized source-table rules apply only to the original corpus. The app does not compare multiple imported PDFs automatically.
 
-**Current scope:** imported documents use a generic *single-document* retrieval plan, with optional evidence-focused retrieval for certain technical questions. The specialized source-table extraction rules used for the original corpus are not applied to arbitrary new PDFs. Automatic comparison across multiple imported PDFs is not implemented.
+### MCP integration
 
-### Use the MCP server
+The read-only Model Context Protocol server exposes `list_datasheets`, `search_datasheet`, `get_chunk` and `ask_datasheet` over stdio. A client can search and inspect a passage without invoking the LLM. Add `--ask` to the demo command to run the full workflow.
 
-The read-only MCP server exposes four tools: `list_datasheets`, `search_datasheet`, `get_chunk`, and `ask_datasheet`. A local client demonstration is included:
+Use a native Python environment with the documents prepared locally. The Docker image includes the [MCP service module](src/tech_specs/mcp_service.py). The [build context](.dockerignore) excludes `scripts/mcp_server.py` and `scripts/demo_mcp_client.py`, and the image does not install the optional MCP SDK.
 
-```powershell
+```sh
+python -m pip install "mcp>=2,<3"
 python scripts/demo_mcp_client.py --document attiny85 --question "How does BOD affect sleep power consumption?"
 ```
 
-Add `--ask` to run the full RAG workflow with Ollama. External MCP hosts can launch `scripts/mcp_server.py` over stdio using the project's Python environment. When using Qdrant Local, avoid running Streamlit and a separate MCP process against the same index simultaneously.
+For an external MCP host, use the virtual environment's Python executable with the absolute path to `scripts/mcp_server.py` as its argument. Only connect trusted clients that may read the indexed documents.
 
-### Inspect performance traces
+### Optional tracing
 
-Enable **Record local performance trace** in the Streamlit interface, then run a few queries. The records are saved to `data/telemetry/runs.jsonl`; they contain timings and metadata, not full questions, answers, or PDF passages. Summarize them with:
+Enable **Record local performance trace** under **Advanced settings**. The app records timings, logical model operations, outcomes and approximate resource usage in `data/telemetry/runs.jsonl`. It omits full prompts, answers and PDF passages. Keep traces private.
 
-```powershell
+```sh
 python scripts/summarize_telemetry.py --input data/telemetry/runs.jsonl
 ```
 
-Keep `data/telemetry/` out of Git. Trace status and answer visibility describe workflow behavior, **not factual accuracy**.
+For Docker, prefix that command with `docker compose exec app`. For native process sampling and OpenTelemetry support, install `psutil opentelemetry-api opentelemetry-sdk` with pip. Set `TECH_SPECS_OTEL_STDERR=1` to opt into console spans on stderr.
+
+## Automated tests and CI
+
+[GitHub Actions](.github/workflows/ci.yml) runs pytest and Ruff on Ubuntu with Python 3.11 and 3.12 for pushes, pull requests and manual runs. The workflow covers continuous integration only. Image publishing and deployment remain manual.
+
+Run the same checks from the native environment with development dependencies installed.
+
+```sh
+python -m pip install -e ".[dev,retrieval,vectors,agent]"
+python -m pytest -m "not pdf" -ra
+python -m ruff check src scripts tests
+```
+
+CI excludes the `pdf` marker because those regression tests require the original manufacturer files. After preparing them, run `python -m pytest -q` for the full suite.
 
 ## Evaluation
 
-The project includes a **30-question benchmark** for the original two datasheets: **18 development questions** and **12 held-out questions**. Development experiments compared BM25, vector, and hybrid retrieval, as well as answer generation and local evidence checks. The held-out questions are kept separate from tuning.
+### Original corpus
 
-A separate **16-question evaluation** on imported ESP32-C3 and RP2040 datasheets compared Hybrid retrieval with and without the optional cross-encoder. On these annotated evidence targets, reranking increased Hit@5 from **93.75% to 100%**, but MRR@5 decreased from **0.721 to 0.695**, while median warm retrieval latency increased from **72 ms to about 1.21 s**. These are small-sample, partial-label retrieval metrics, **not answer accuracy**. The reranker therefore remains opt-in.
+The [source-anchored benchmark](evaluation/README_BENCHMARK_V3_QUESTIONS.md) contains 30 questions split evenly between the two datasheets. The [18 development questions](evaluation/questions_v3_dev.json) support iteration. The [12 held-out questions](evaluation/questions_v3_test.json) are reserved for evaluation after tuning.
 
-Optional local performance tracing has also been tested on nine RAG requests: median end-to-end latency was **48.8 s**, with claim auditing taking the largest median stage time. These observations describe the local test setup, not general deployment performance.
+The earlier v5 workflow ran on the same 18 development questions with each retriever below. The counts describe what the workflow displayed. A visible answer can still contain mistakes.
 
-The system still exhibits false coverage warnings, incomplete multi-evidence answers, and occasional unsupported or contradictory model claims. **A locally checked answer is not a guarantee of technical correctness.**
+| Retriever | Checked against source cells | Visible with coverage warning | Withheld |
+|---|---:|---:|---:|
+| [BM25](evaluation/manual_review/v5_bm25_reviewed.csv) | 2 | 13 | 3 |
+| [Hybrid](evaluation/manual_review/v5_hybrid_reviewed.csv) | 2 | 14 | 2 |
 
-Run the test suite:
+The [question-level review](evaluation/manual_review/v3_v5_dev_by_question.csv) illustrates two failure modes. Some correct answers triggered coverage warnings, and some drafts missed a second required piece of evidence. No held-out score is reported here.
 
-```powershell
-python -m pytest -q
-```
+### Reranking on imported documents
 
-To run the guarded agent's original *development* evaluation (requires the corpus, indexes where applicable, and Ollama):
+A separate [16-question study](evaluation/rerank_validation_v1.jsonl) used eight questions each for ESP32-C3 and RP2040. Both methods used the same 20 hybrid candidates. The optional `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder reordered that pool. The [evaluation script](scripts/evaluate_rerank_validation.py) warmed the models, alternated execution order across two repetitions and summarized the per-question median retrieval times.
 
-```powershell
+| Method | Hit@5 | MRR@5 | Median warm retrieval |
+|---|---:|---:|---:|
+| Hybrid | 15/16 (93.75%) | 0.721 | 72 ms |
+| Hybrid + cross-encoder | 16/16 (100%) | 0.695 | 1,213 ms |
+
+Hit@5 counts questions with at least one labeled passage in the first five results. MRR@5 averages the reciprocal rank of the first match, assigning zero to misses. Reranking found one additional labeled target but reduced mean reciprocal rank and increased latency. Labels cover selected evidence quotes only. This experiment measured retrieval without generating answers. **Cross-encoder reranking** remains off by default under **Advanced settings**.
+
+### Local timing observations
+
+An earlier trace of nine RAG requests recorded a median end-to-end time of **48.8 s**. Claim auditing had the largest median stage time.
+
+### Docker functional validation
+
+On one machine, both services started with empty volumes. After setup, six searches exercised BM25, vector and hybrid retrieval. Of two end-to-end RAG requests, one returned a verifiable citation with a coverage warning and one was withheld for review. Ollama offloaded 26 of 37 layers to an NVIDIA RTX 2050. After a container restart, the models, corpus and vector index persisted, and BM25 rebuilt from the stored passages.
+
+This functional check was separate from the benchmarks. It cannot establish typical latency, answer accuracy or GPU speedup.
+
+### Running the evaluations
+
+Use the native environment with the original corpus, the relevant indexes and Ollama running. The development runs write reports under `data/processed/`. If the code or settings have changed since a previous run, choose a fresh directory with `--output-dir` to keep the results separate.
+
+```sh
 python scripts/evaluate_verified_dev.py --method bm25
 python scripts/evaluate_verified_dev.py --method hybrid
 ```
 
-To repeat the separate reranking evaluation (requires the imported documents and their indexes):
+The reranking study requires matching imported PDFs, document IDs and vector indexes. Check the quote labels first. Choose a new output filename for each run.
 
-```powershell
+```sh
 python scripts/evaluate_rerank_validation.py --labels-only
-python scripts/evaluate_rerank_validation.py --output data/processed/rerank_valid_01.json
+python scripts/evaluate_rerank_validation.py --output data/processed/rerank_replication.json
 ```
 
-These commands save run reports under `data/processed/`; they do not constitute an independent accuracy audit.
+## Repository guide
 
-## Repository layout
+| Path | Purpose |
+|---|---|
+| [src/tech_specs/](src/tech_specs/) | PDF ingestion, search, agent graphs, evidence checks, MCP service and tracing |
+| [scripts/](scripts/) | Streamlit, MCP, indexing, diagnostics and evaluation entry points |
+| [tests/](tests/) | Automated tests and PDF regression cases |
+| [evaluation/](evaluation/) | Question sets, evidence annotations and review tables |
+| [data/manifest.json](data/manifest.json) | Original document metadata and checksums |
+| [Dockerfile](Dockerfile) · [Compose](compose.yaml) · [GPU override](compose.gpu.yaml) | Application image, local services and optional NVIDIA access |
+| [pyproject.toml](pyproject.toml) · [Docker constraints](requirements-docker.lock) | Python dependency groups and pinned Linux AMD64 runtime versions |
 
-```text
-tech-specs-agent/
-├── src/tech_specs/          # Parsing, retrieval, LangGraph, verification, MCP, telemetry
-├── scripts/
-│   ├── web_app.py           # Streamlit application
-│   ├── mcp_server.py        # Read-only MCP server
-│   ├── download_docs.py     # Original manufacturer PDFs
-│   ├── build_corpus.py      # Original searchable corpus
-│   ├── index_vectors.py     # Original vector index
-│   └── ...                  # Evaluation, inspection, and telemetry utilities
-├── tests/                   # Automated tests
-├── evaluation/              # Benchmark and additional annotated questions
-├── data/                    # PDFs, chunks, indexes, telemetry, run outputs (mostly gitignored)
-├── pyproject.toml
-├── .gitignore
-└── README.md
-```
+## Limits and attribution
 
-## Limitations
+PyMuPDF can lose structure in complex layouts, figures and borderless tables. There is no OCR. See the [parsing notes](docs/parsing_notes.md). The local judge can miss unsupported or contradictory claims. Check the original manufacturer document before relying on a result for a hardware decision.
 
-- Complex PDF layouts, figures, and borderless tables may not be reconstructed accurately. Imported PDFs must contain extractable text; OCR is not implemented.
-- Citation checks validate references and may use a local LLM to assess support, but the judge can be wrong. Some correct answers are flagged for review, and some incorrect answers may still be displayed.
-- The original source-table rules cover recognized patterns, **not all tables or devices**.
-- The cross-encoder is experimental: it adds latency and can worsen ranking for specific questions. It is not enabled by default.
-- Imported documents are searched one at a time; the app is not designed for public deployment or concurrent users without additional security and infrastructure.
-- Inference latency depends on the local hardware, model size, and number of verification calls.
+The app targets local, single-user use. Public or concurrent deployment would require additional access controls and storage coordination. Inference time depends on hardware, model size and the number of review calls.
 
-## Data and attribution
-
-Datasheets belong to their respective manufacturers and are **not distributed in this repository**. Use the official links above to obtain the source PDFs. Local runs may download third-party model weights and embedding/reranking models under their own licenses.
+The manufacturers retain rights to their datasheets. The repository includes metadata and evaluation excerpts, while users obtain the PDFs from the manufacturers. Third-party language, embedding and reranking models have their own licenses.

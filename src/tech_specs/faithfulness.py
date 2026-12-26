@@ -17,7 +17,8 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
+from tech_specs.ollama_config import OLLAMA_CHAT_URL
+
 _CITATION_RE = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 _MISSING_PREFIX = "Information not established by the supplied evidence:"
 

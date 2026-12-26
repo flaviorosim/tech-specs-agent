@@ -11,7 +11,8 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
+from tech_specs.ollama_config import OLLAMA_CHAT_URL, OLLAMA_HOST
+
 _CITATION = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 
 SYSTEM_PROMPT = """You answer microcontroller datasheet questions using ONLY the EVIDENCE provided.
@@ -194,7 +195,7 @@ class LocalOllama:
                 ) from exc
             except (URLError, TimeoutError, OSError) as exc:
                 raise RuntimeError(
-                    "Cannot contact Ollama at 127.0.0.1:11434. "
+                    f"Cannot contact Ollama at {OLLAMA_HOST}. "
                     f"Original error: {exc}"
                 ) from exc
             try:

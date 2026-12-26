@@ -18,6 +18,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from tech_specs.custom_docs import import_pdf_bytes, index_custom_vectors, list_custom_documents
+from tech_specs.ollama_config import OLLAMA_HOST, OLLAMA_TAGS_URL
 from tech_specs.web_runtime import AgentResources, format_report_json, source_evidence, status_details
 
 st.set_page_config(page_title="Tech-Specs Agent", page_icon="🔬", layout="wide",
@@ -37,7 +38,7 @@ def get_resources(root: str) -> AgentResources:
 
 def ollama_reachable() -> bool:
     try:
-        with urlopen("http://127.0.0.1:11434/api/tags", timeout=1.0) as response:
+        with urlopen(OLLAMA_TAGS_URL, timeout=1.0) as response:
             return response.status == 200
     except (URLError, OSError, TimeoutError):
         return False
@@ -231,7 +232,7 @@ with st.sidebar:
         st.session_state.next_index = 1
         st.rerun()
     st.caption("🟢 Ollama is reachable" if ollama_reachable()
-               else "🟠 Ollama is offline at 127.0.0.1:11434")
+               else f"🟠 Ollama is offline at {OLLAMA_HOST}")
     st.caption("Local only · Your PDF files and indexes stay on this computer")
 
 st.markdown('<div class="app-kicker">RAG · EMBEDDED SYSTEMS · LOCAL AI</div>', unsafe_allow_html=True)
@@ -280,7 +281,7 @@ if question and question.strip():
             show_response(item)
         except Exception as exc:
             msg = str(exc)
-            if "11434" in msg or "Connection refused" in msg:
+            if OLLAMA_HOST in msg or "Connection refused" in msg:
                 msg = "Cannot reach local Ollama. Start Ollama and run 'ollama list'. Details: " + msg
             elif "storage folder" in msg or "already accessed" in msg or "already open" in msg:
                 msg = "Qdrant Local appears to be open in another process. Close other programs using this index. Details: " + msg
